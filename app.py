@@ -16,6 +16,17 @@ st.set_page_config(
     layout="wide",
 )
 
+
+def _get_gemini_api_key() -> str:
+    try:
+        secret_key = st.secrets.get("GEMINI_API_KEY", "")
+        if secret_key:
+            return str(secret_key).strip()
+    except Exception:
+        pass
+    return ""
+
+
 st.title("DocuSmart — KMRL Circular Intelligence & Audit Console")
 st.caption("Human-in-the-loop ingestion, scan-gate checks, supersede conflict alerts, and cited Q&A.")
 
@@ -49,6 +60,7 @@ def _run_pipeline_from_bytes(
     items: list[tuple[str, bytes]],
     threshold: int,
     model: str,
+    api_key: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     ingested_list: list[dict[str, Any]] = []
     analyses: list[dict[str, Any]] = []
@@ -56,11 +68,12 @@ def _run_pipeline_from_bytes(
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_path = Path(tmp_dir)
         for name, raw_bytes in items:
-            pdf_path = tmp_path / name
+            safe_name = Path(name).name or "circular.pdf"
+            pdf_path = tmp_path / safe_name
             pdf_path.write_bytes(raw_bytes)
             ingested = extract_pages_with_gate(pdf_path, min_chars_per_page=threshold)
             ingested["file_name"] = name
-            analysis = analyze_document(ingested, model=model)
+            analysis = analyze_document(ingested, model=model, api_key=api_key or None)
             ingested_list.append(ingested)
             analyses.append(analysis)
 
@@ -88,8 +101,19 @@ if not payload_items:
     st.info("Upload at least one PDF circular in the sidebar, or enable **Include built-in samples/ PDFs**.")
     st.stop()
 
+api_key = _get_gemini_api_key()
+
 with st.spinner("Running Scan-Gate ingestion and hybrid conflict analysis..."):
-    ingested_docs, analyses, conflicts = _run_pipeline_from_bytes(payload_items, min_chars, model_name)
+    try:
+        ingested_docs, analyses, conflicts = _run_pipeline_from_bytes(
+            payload_items,
+            min_chars,
+            model_name,
+            api_key,
+        )
+    except ValueError as exc:
+        st.error(f"PDF ingestion blocked: {exc}")
+        st.stop()
 
 conflict_files = {c["newer_file"] for c in conflicts} | {c["older_file"] for c in conflicts}
 
@@ -148,6 +172,9 @@ with right_col:
     m4.caption("Engine Mode")
     m4.markdown(f"<div style='font-weight:700; word-break:break-word;'>{engine_mode}</div>", unsafe_allow_html=True)
 
+    if selected_analysis.get("llm_error"):
+        st.caption(f"Fallback active (Gemini note): {selected_analysis['llm_error'][:160]}")
+
     st.markdown("**Summary**")
     for line in selected_analysis.get("summary_3_lines", []):
         st.write(f"- {line}")
@@ -164,7 +191,10 @@ with right_col:
         st.caption("No action clauses extracted.")
 
     # Page-Indexed Evidence Viewer
-    with st.expander("Page-Indexed Evidence & Scan-Gate Log", expanded=bool(selected_ingested.get("flagged_pages"))):
+    with st.expander(
+        "Page-Indexed Evidence & Scan-Gate Log",
+        expanded=bool(selected_ingested.get("flagged_pages")),
+    ):
         for page in selected_ingested.get("pages", []):
             badge = "FLAGGED FOR REVIEW" if page["needs_human_review"] else "OK"
             st.markdown(
@@ -180,7 +210,12 @@ with right_col:
         placeholder="What is the inspection frequency and penalty?",
     )
     if st.button("Ask Circular") and question.strip():
-        qa_result = answer_grounded_qa(question.strip(), selected_ingested, model=model_name)
+        qa_result = answer_grounded_qa(
+            question.strip(),
+            selected_ingested,
+            model=model_name,
+            api_key=api_key or None,
+        )
         st.write(qa_result["answer"])
         st.caption(f"Matched page: {qa_result.get('matched_page')} | Mode: {qa_result.get('mode')}")
 
@@ -193,7 +228,9 @@ with right_col:
             "flagged_pages": selected_ingested.get("flagged_pages", []),
             "doc_needs_human_review": selected_ingested.get("doc_needs_human_review", False),
         },
-        "conflicts": [c for c in conflicts if c["newer_file"] == selected_name or c["older_file"] == selected_name],
+        "conflicts": [
+            c for c in conflicts if c["newer_file"] == selected_name or c["older_file"] == selected_name
+        ],
     }
     exp1.download_button(
         "Download Audit JSON",

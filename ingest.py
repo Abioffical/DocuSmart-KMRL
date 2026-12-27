@@ -18,6 +18,13 @@ def extract_pages_with_gate(
         raise FileNotFoundError(f"PDF not found: {path}")
 
     doc = pymupdf.open(path)
+    if doc.is_encrypted:
+        doc.close()
+        raise ValueError(f"Encrypted PDF requires password: {path.name}")
+    if len(doc) == 0:
+        doc.close()
+        raise ValueError(f"PDF has 0 pages: {path.name}")
+
     pages: list[dict[str, Any]] = []
     flagged_pages: list[int] = []
 
@@ -72,7 +79,11 @@ if __name__ == "__main__":
         sys.exit(1)
 
     pdf_arg = sys.argv[1]
-    threshold = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+    try:
+        threshold = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+    except ValueError:
+        print("Error: min_chars_per_page must be an integer.")
+        sys.exit(1)
 
     result = extract_pages_with_gate(pdf_arg, min_chars_per_page=threshold)
     print(json.dumps(result, indent=2, ensure_ascii=False))

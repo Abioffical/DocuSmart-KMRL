@@ -16,6 +16,13 @@ SUPERSEDE_PATTERN = re.compile(
 )
 
 
+def _resolve_api_key(api_key: str | None = None) -> str:
+    key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
+    if not key or key == "your_api_key_here":
+        return ""
+    return key
+
+
 def extract_circular_refs(text: str) -> list[str]:
     refs = {match.group(0).strip() for match in REF_PATTERN.finditer(text)}
     return sorted(refs)
@@ -37,6 +44,8 @@ def detect_supersedes(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     }
                 )
     return findings
+
+
 def _extract_circular_tokens(text: str) -> set[str]:
     tokens: set[str] = set()
     for ref in extract_circular_refs(text):
@@ -52,6 +61,7 @@ def _extract_circular_tokens(text: str) -> set[str]:
     ):
         tokens.add(m.group(1))
     return {t for t in tokens if len(t) >= 2 or t.isdigit()}
+
 
 def detect_cross_doc_conflicts(analyses: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Compare uploaded docs dynamically: if Doc B supersedes an ID present in Doc A, flag conflict."""
@@ -101,6 +111,7 @@ def detect_cross_doc_conflicts(analyses: list[dict[str, Any]]) -> list[dict[str,
 
     return conflicts
 
+
 def _fallback_analysis(ingested_doc: dict[str, Any]) -> dict[str, Any]:
     pages = ingested_doc.get("pages", [])
     full_text = "\n".join(f"[Page {p['page_number']}] {p['text']}" for p in pages)
@@ -141,11 +152,15 @@ def _fallback_analysis(ingested_doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def analyze_document(ingested_doc: dict[str, Any], model: str = "gemini-2.5-flash") -> dict[str, Any]:
-    """Run strict JSON analysis via Gemini API if GEMINI_API_KEY is set; else fallback."""
+def analyze_document(
+    ingested_doc: dict[str, Any],
+    model: str = "gemini-2.5-flash",
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """Run strict JSON analysis via Gemini API if an API key is available; else fallback."""
     base = _fallback_analysis(ingested_doc)
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key or api_key == "your_api_key_here":
+    key = _resolve_api_key(api_key)
+    if not key:
         return base
 
     try:
@@ -193,7 +208,7 @@ def analyze_document(ingested_doc: dict[str, Any], model: str = "gemini-2.5-flas
     )
 
     try:
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(api_key=key)
         response = client.models.generate_content(
             model=model,
             contents=prompt,
@@ -204,9 +219,25 @@ def analyze_document(ingested_doc: dict[str, Any], model: str = "gemini-2.5-flas
             ),
         )
         parsed = json.loads(response.text or "{}")
-        base.update(parsed)
+        if isinstance(parsed, dict):
+            if parsed.get("circular_id"):
+                base["circular_id"] = str(parsed["circular_id"]).strip()
+            if isinstance(parsed.get("summary_3_lines"), list) and parsed["summary_3_lines"]:
+                base["summary_3_lines"] = parsed["summary_3_lines"][:3]
+            if isinstance(parsed.get("action_ledger"), list):
+                base["action_ledger"] = parsed["action_ledger"]
+            gemini_reasons = (
+                parsed.get("review_reasons")
+                if isinstance(parsed.get("review_reasons"), list)
+                else []
+            )
+            base["review_reasons"] = list(dict.fromkeys(base["review_reasons"] + gemini_reasons))
+            base["needs_human_review"] = (
+                bool(parsed.get("needs_human_review"))
+                or bool(ingested_doc.get("doc_needs_human_review"))
+                or bool(base["supersede_signals"])
+            )
         base["mode"] = f"gemini_strict_json ({model})"
-        base["needs_human_review"] = bool(base["needs_human_review"]) or bool(ingested_doc.get("doc_needs_human_review"))
         return base
     except Exception as exc:
         base["llm_error"] = str(exc)
@@ -217,6 +248,7 @@ def answer_grounded_qa(
     question: str,
     ingested_doc: dict[str, Any],
     model: str = "gemini-2.5-flash",
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     """Answer only from page-indexed text; return Not found in document if absent."""
     pages = ingested_doc.get("pages", [])
@@ -232,12 +264,12 @@ def answer_grounded_qa(
             best_score = score
             best_page = p
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if api_key and api_key != "your_api_key_here":
+    key = _resolve_api_key(api_key)
+    if key:
         try:
             from google import genai
 
-            client = genai.Client(api_key=api_key)
+            client = genai.Client(api_key=key)
             context = "\n\n".join(
                 f"--- PAGE {p['page_number']} ---\n{p['text']}" for p in pages
             )
