@@ -47,7 +47,7 @@ with st.sidebar:
     )
 
     min_chars = st.slider("Scan-Gate min chars/page", min_value=10, max_value=150, value=40, step=5)
-    model_name = st.text_input("Gemini model", value="gemini-2.5-flash")
+    model_name = st.text_input("Gemini model", value="gemini-3.5-flash-lite")
 
     st.divider()
     st.header("2. Audit Filters")
