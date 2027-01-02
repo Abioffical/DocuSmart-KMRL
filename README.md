@@ -14,3 +14,5 @@ python -m venv .venv
 pip install -r requirements.txt
 python make_samples.py
 streamlit run app.py --server.headless true
+## Live Demo
+- Streamlit App: https://docusmart-kmrl-aqkawhsfg9quqwnao3694t.streamlit.app
